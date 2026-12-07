@@ -67,12 +67,13 @@ The application is built on a full-stack TypeScript architecture:
 ### 1. Database Setup
 
 1.  Create a local PostgreSQL database named `ev_charger_db`.
-2.  Configure database credentials in the backend config (`app.module.ts`). Defaults are:
-    *   **Host**: `localhost`
-    *   **Port**: `5432`
-    *   **Username**: `postgres`
-    *   **Password**: `gababa`
-    *   **Database**: `ev_charger_db`
+2. Create `ev-charger-api/.env` with your local PostgreSQL connection string.
+
+```env
+DATABASE_URL=postgresql://YOUR_USER:YOUR_PASSWORD@localhost:5432/ev_charger_db
+```
+
+The API and seeder use this setting. Keep local credentials out of Git.
 
 ---
 
