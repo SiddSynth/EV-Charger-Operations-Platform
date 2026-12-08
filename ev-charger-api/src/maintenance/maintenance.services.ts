@@ -6,8 +6,12 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 
-import { MaintenanceTicket } from './maintenance-ticket.entity';
+import {
+  TICKET_PRIORITIES,
+  TicketPriority,
+} from '../common/normalization.util';
 import { Charger } from '../chargers/charger.entity';
+import { MaintenanceTicket } from './maintenance-ticket.entity';
 
 @Injectable()
 export class MaintenanceService {
@@ -35,12 +39,19 @@ export class MaintenanceService {
       throw new BadRequestException('A valid chargerId is required');
     }
 
-    if (!issue || !issue.trim()) {
-      throw new BadRequestException('Issue is required');
+    const trimmedIssue = typeof issue === 'string' ? issue.trim() : '';
+    if (trimmedIssue.length < 3 || trimmedIssue.length > 500) {
+      throw new BadRequestException(
+        'Issue description must be between 3 and 500 characters',
+      );
     }
 
-    if (!priority || !priority.trim()) {
-      throw new BadRequestException('Priority is required');
+    const trimmedPriority =
+      typeof priority === 'string' ? priority.trim() : '';
+    if (!TICKET_PRIORITIES.includes(trimmedPriority as TicketPriority)) {
+      throw new BadRequestException(
+        `Priority must be one of: ${TICKET_PRIORITIES.join(', ')}`,
+      );
     }
 
     const charger = await this.chargerRepository.findOneBy({
@@ -56,8 +67,8 @@ export class MaintenanceService {
 
     const ticket = this.ticketRepository.create({
       charger,
-      issue: issue.trim(),
-      priority: priority.trim(),
+      issue: trimmedIssue,
+      priority: trimmedPriority,
       status: 'Open',
     });
 
@@ -65,6 +76,10 @@ export class MaintenanceService {
   }
 
   async resolve(id: number) {
+    if (!Number.isInteger(id) || id <= 0) {
+      throw new BadRequestException('A valid positive ticket id is required');
+    }
+
     const ticket = await this.ticketRepository.findOne({
       where: { id },
       relations: { charger: true },
@@ -74,13 +89,11 @@ export class MaintenanceService {
       throw new NotFoundException('Ticket not found');
     }
 
-    ticket.status = 'Resolved';
-
-    if (ticket.charger) {
-      ticket.charger.status = 'Online';
-      await this.chargerRepository.save(ticket.charger);
+    if ((ticket.status || '').toLowerCase() === 'resolved') {
+      throw new BadRequestException('Ticket is already resolved');
     }
 
+    ticket.status = 'Resolved';
     return this.ticketRepository.save(ticket);
   }
 }

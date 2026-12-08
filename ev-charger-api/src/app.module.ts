@@ -5,6 +5,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 
+import { AuthModule } from './auth/auth.module';
 import { User } from './users/user.entity';
 import { UsersModule } from './users/users.module';
 
@@ -22,16 +23,23 @@ import { MaintenanceModule } from './maintenance/maintenance.module';
 
     TypeOrmModule.forRootAsync({
       imports: [ConfigModule],
-      useFactory: (configService: ConfigService) => ({
-        type: 'postgres',
-        url: configService.get<string>('DATABASE_URL'),
-        entities: [User, Charger, MaintenanceTicket],
-        autoLoadEntities: true,
-        synchronize: true,
-      }),
+      useFactory: (configService: ConfigService) => {
+        const allowSync =
+          configService.get<string>('TYPEORM_SYNCHRONIZE') === 'true' &&
+          configService.get<string>('NODE_ENV') !== 'production';
+
+        return {
+          type: 'postgres',
+          url: configService.get<string>('DATABASE_URL'),
+          entities: [User, Charger, MaintenanceTicket],
+          autoLoadEntities: true,
+          synchronize: allowSync,
+        };
+      },
       inject: [ConfigService],
     }),
 
+    AuthModule,
     UsersModule,
     ChargersModule,
     MaintenanceModule,

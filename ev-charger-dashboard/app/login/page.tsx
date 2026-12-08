@@ -1,246 +1,217 @@
 "use client";
 
-import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { API_BASE_URL } from "@/app/config";
+import { useState } from "react";
+import { ArrowRight, Compass, Eye, EyeOff, Lock, ShieldCheck } from "lucide-react";
+import { GridwatchLogo } from "@/components/GridwatchMarks";
+import { useGridwatch } from "@/context/GridwatchContext";
 
 export default function LoginPage() {
   const router = useRouter();
+  const { signIn, authSession, signOut } = useGridwatch();
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
-  async function handleLogin(event: React.FormEvent) {
-    event.preventDefault();
-
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
     setError("");
     setLoading(true);
 
-    try {
-      const response = await fetch(
-        `${API_BASE_URL}/auth/login`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            email,
-            password,
-          }),
-        }
-      );
+    const res = await signIn(email.trim(), password);
+    setLoading(false);
 
-      const data = await response.json();
-
-      if (!data.success) {
-        setError(data.message || "Invalid email or password.");
-        setLoading(false);
-        return;
-      }
-
-      localStorage.setItem(
-        "user",
-        JSON.stringify(data.user)
-      );
-
-      router.push("/");
-    } catch (error) {
-      console.error("Login failed:", error);
-
-      setError(
-        "Unable to connect to the server. Please try again."
-      );
-
-      setLoading(false);
+    if (!res.ok) {
+      setError(res.message || "Sign in failed. Verify your credentials.");
+      return;
     }
+
+    router.push("/");
   }
 
   return (
-    <main className="flex min-h-screen bg-slate-950">
-
-      {/* Left Branding */}
-
-      <section className="hidden flex-1 flex-col justify-between p-12 text-white lg:flex">
-        <div>
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-600 font-bold">
-              EV
-            </div>
-
-            <div>
-              <h1 className="font-bold">
-                EV Charger
-              </h1>
-
-              <p className="text-xs text-slate-400">
-                Operations Platform
-              </p>
-            </div>
+    <main className="flex min-h-dvh flex-col bg-[#F2F5F7] lg:flex-row">
+      {/* Left Transit Operations Brief */}
+      <section className="flex flex-col justify-between bg-[#152C35] p-8 text-white lg:w-[46%] lg:p-12">
+        <div className="flex items-center gap-3">
+          <GridwatchLogo size={38} />
+          <div>
+            <h1 className="font-display text-xl font-bold tracking-tight">
+              GRIDWATCH
+            </h1>
+            <p className="text-xs text-[#A6BCC6]">
+              EV Charging Network Operations
+            </p>
           </div>
         </div>
 
-        <div className="max-w-lg">
-          <p className="text-sm font-semibold uppercase tracking-widest text-blue-400">
-            Operations Dashboard
+        <div className="my-10 max-w-md">
+          <p className="font-display text-xs font-bold uppercase tracking-widest text-[#FFD43B]">
+            Infrastructure Operations Console
           </p>
-
-          <h2 className="mt-4 text-5xl font-bold leading-tight">
-            Manage your charging network with confidence.
+          <h2 className="mt-3 font-display text-3xl font-bold leading-tight sm:text-4xl">
+            Keep the network moving.
           </h2>
-
-          <p className="mt-6 text-lg leading-8 text-slate-400">
-            Monitor chargers, stations, maintenance activity
-            and operational performance from one centralized
-            platform.
+          <p className="mt-4 text-sm leading-relaxed text-[#D4DFE5]">
+            Inspect charger availability on a live geographic map, triage
+            maintenance tickets from fault report to resolution, and audit
+            installed charging capacity across regions.
           </p>
 
-          <div className="mt-8 flex gap-3">
-            <span className="rounded-full bg-white/10 px-4 py-2 text-sm text-slate-300">
-              Charger Monitoring
-            </span>
-
-            <span className="rounded-full bg-white/10 px-4 py-2 text-sm text-slate-300">
-              Maintenance
-            </span>
-
-            <span className="rounded-full bg-white/10 px-4 py-2 text-sm text-slate-300">
-              Analytics
-            </span>
+          {/* Frictionless Demo Network Entry */}
+          <div className="mt-7 rounded-md border border-[#2B4B59] bg-[#1C3742] p-4">
+            <p className="text-xs font-bold uppercase tracking-wider text-[#FFD43B]">
+              Public Demonstration Mode
+            </p>
+            <p className="mt-1.5 text-xs leading-relaxed text-[#D4DFE5]">
+              Explore the live network map, station availability, maintenance
+              queue, and analytics immediately without credentials. Interactive
+              changes stay isolated in your browser session.
+            </p>
+            <Link
+              href="/"
+              className="mt-3.5 inline-flex items-center gap-2 rounded-md bg-[#FFD43B] px-4 py-2 text-xs font-bold text-[#152C35] transition-colors hover:bg-[#F2C41F]"
+            >
+              <Compass className="h-4 w-4" aria-hidden="true" />
+              Explore demo network
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Link>
           </div>
         </div>
 
-        <p className="text-sm text-slate-500">
-          EV Charger Operations Platform
+        <p className="text-xs text-[#7A9099]">
+          Designed and built by SiddSynth.
         </p>
       </section>
 
-      {/* Login */}
-
-      <section className="flex w-full items-center justify-center bg-slate-50 p-6 lg:w-[520px]">
-        <div className="w-full max-w-md">
-
-          {/* Mobile Logo */}
-
-          <div className="mb-8 lg:hidden">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-900 font-bold text-white">
-                EV
-              </div>
-
-              <div>
-                <h1 className="font-bold text-slate-900">
-                  EV Charger
-                </h1>
-
-                <p className="text-xs text-slate-500">
-                  Operations Platform
-                </p>
-              </div>
+      {/* Right Sign In Form */}
+      <section className="flex flex-1 items-center justify-center p-6 sm:p-10">
+        <div className="w-full max-w-md rounded-lg border border-[#D4DFE5] bg-white p-6 shadow-sm sm:p-8">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="font-display text-2xl font-bold text-[#152C35]">
+                Operator Sign In
+              </h2>
+              <p className="mt-1 text-xs text-[#4A626C]">
+                Sign in with an operator account to persist database changes.
+              </p>
             </div>
+            <Lock className="h-5 w-5 text-[#4A626C]" aria-hidden="true" />
           </div>
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-xl">
-
-            <div>
-              <p className="text-sm font-semibold uppercase tracking-wider text-blue-600">
-                Welcome back
-              </p>
-
-              <h2 className="mt-2 text-3xl font-bold tracking-tight text-slate-900">
-                Sign in
-              </h2>
-
-              <p className="mt-2 text-slate-500">
-                Sign in to access your operations dashboard.
-              </p>
+          {authSession ? (
+            <div className="mt-6 space-y-4 rounded-md border border-[#A7DCD6] bg-[#E5F4F2] p-4 text-xs text-[#005F56]">
+              <div className="flex items-center gap-2 font-bold">
+                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                Signed in as {authSession.user.name || authSession.user.email} (
+                {authSession.user.role})
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Link
+                  href="/"
+                  className="rounded-md bg-[#152C35] px-3.5 py-2 font-semibold text-white hover:bg-[#22414E]"
+                >
+                  Open Network Workspace
+                </Link>
+                <button
+                  type="button"
+                  onClick={signOut}
+                  className="rounded-md border border-[#007F73] bg-white px-3.5 py-2 font-semibold text-[#005F56]"
+                >
+                  Sign Out
+                </button>
+              </div>
             </div>
-
-            <form
-              onSubmit={handleLogin}
-              className="mt-8 space-y-5"
-            >
-
-              {/* Email */}
-
+          ) : (
+            <form onSubmit={handleSubmit} className="mt-6 space-y-4">
               <div>
-                <label className="text-sm font-semibold text-slate-700">
+                <label
+                  htmlFor="login-email"
+                  className="block text-xs font-semibold text-[#152C35]"
+                >
                   Email address
                 </label>
-
                 <input
+                  id="login-email"
                   type="email"
-                  value={email}
-                  onChange={(event) =>
-                    setEmail(event.target.value)
-                  }
-                  className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                  placeholder="you@evcompany.com"
+                  autoComplete="email"
                   required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="operator@evcompany.com"
+                  className="mt-1.5 w-full rounded-md border border-[#B8C7D0] bg-white px-3.5 py-2.5 text-sm text-[#152C35] placeholder:text-[#7A9099]"
                 />
               </div>
 
-              {/* Password */}
-
               <div>
-                <label className="text-sm font-semibold text-slate-700">
+                <label
+                  htmlFor="login-password"
+                  className="block text-xs font-semibold text-[#152C35]"
+                >
                   Password
                 </label>
-
-                <div className="relative mt-2">
+                <div className="relative mt-1.5">
                   <input
+                    id="login-password"
                     type={showPassword ? "text" : "password"}
-                    value={password}
-                    onChange={(event) =>
-                      setPassword(event.target.value)
-                    }
-                    className="w-full rounded-lg border border-slate-300 bg-white px-4 py-3 pr-20 text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                    placeholder="Enter your password"
+                    autoComplete="current-password"
                     required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Enter password"
+                    className="w-full rounded-md border border-[#B8C7D0] bg-white px-3.5 py-2.5 pr-12 text-sm text-[#152C35] placeholder:text-[#7A9099]"
                   />
-
                   <button
                     type="button"
-                    onClick={() =>
-                      setShowPassword(!showPassword)
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={
+                      showPassword ? "Hide password" : "Show password"
                     }
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-sm font-medium text-slate-500 hover:text-slate-900"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-[#4A626C] hover:text-[#152C35]"
                   >
-                    {showPassword ? "Hide" : "Show"}
+                    {showPassword ? (
+                      <EyeOff className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="h-4 w-4" aria-hidden="true" />
+                    )}
                   </button>
                 </div>
               </div>
 
-              {/* Error */}
-
               {error && (
-                <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+                <div
+                  role="alert"
+                  className="rounded-md border border-[#F0BABA] bg-[#FBEBEB] px-3 py-2.5 text-xs font-medium text-[#9E2B2B]"
+                >
                   {error}
                 </div>
               )}
 
-              {/* Login Button */}
-
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full rounded-lg bg-slate-900 px-4 py-3 font-semibold text-white shadow-sm transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+                className="w-full rounded-md bg-[#152C35] px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-[#22414E] disabled:opacity-60"
               >
                 {loading ? "Signing in..." : "Sign in"}
               </button>
+
+              <div className="border-t border-[#E6ECEF] pt-4 text-center">
+                <Link
+                  href="/"
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#152C35] underline decoration-[#B8C7D0] underline-offset-4 hover:decoration-[#152C35]"
+                >
+                  Continue to Demo Network without signing in
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Link>
+              </div>
             </form>
-          </div>
-
-          <p className="mt-6 text-center text-xs text-slate-400">
-            Secure access to EV Charger Operations
-          </p>
-
+          )}
         </div>
       </section>
-
     </main>
   );
 }

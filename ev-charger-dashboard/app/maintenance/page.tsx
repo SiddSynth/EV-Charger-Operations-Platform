@@ -1,611 +1,841 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import Sidebar from "@/components/Sidebar";
-import { API_BASE_URL } from "@/app/config";
+import { useRouter } from "next/navigation";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  CheckCircle2,
+  Clock,
+  MapPin,
+  Plus,
+  RotateCcw,
+  Search,
+  Wrench,
+  X,
+} from "lucide-react";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { StatusBadge } from "@/components/GridwatchMarks";
+import { TopBar } from "@/components/TopBar";
+import {
+  DEFAULT_NETWORK_FILTERS,
+  useGridwatch,
+} from "@/context/GridwatchContext";
+import {
+  formatAbsoluteTimestamp,
+  formatChargerCode,
+  formatElapsedDuration,
+  formatTicketCode,
+  isValidCoordinate,
+  normalizeChargerStatus,
+  normalizeCityName,
+  normalizeOperatorName,
+  normalizeStateName,
+} from "@/lib/normalization";
+import type { MaintenanceTicket, TicketPriority } from "@/lib/types";
 
-type Ticket = {
-  id: number;
-  issue: string;
-  priority: string;
-  status: string;
-  createdAt: string;
-  charger: {
-    id: number;
-    stationName: string;
-    city: string;
-  };
-};
-
-type Charger = {
-  id: number;
-  stationName: string;
-  city: string;
-  state: string;
+const PRIORITY_RANK: Record<string, number> = {
+  high: 1,
+  medium: 2,
+  low: 3,
 };
 
 export default function MaintenancePage() {
-  const [tickets, setTickets] = useState<Ticket[]>([]);
-  const [chargers, setChargers] = useState<Charger[]>([]);
+  const router = useRouter();
+  const {
+    chargers,
+    tickets,
+    isInitialLoading,
+    isDemoMode,
+    createMaintenanceTicket,
+    resolveMaintenanceTicket,
+    updateChargerStatus,
+    setSelectedChargerId,
+    setNetworkFilters,
+    triggerFitBounds,
+  } = useGridwatch();
 
-  const [loading, setLoading] = useState(true);
-  const [showModal, setShowModal] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const [queueTab, setQueueTab] = useState<"open" | "resolved">("open");
+  const [priorityFilter, setPriorityFilter] = useState<string>("All");
+  const [stateFilter, setStateFilter] = useState<string>("All");
+  const [search, setSearch] = useState("");
+  const [ageOrder, setAgeOrder] = useState<"oldest" | "newest">("oldest");
+  const [selectedTicketId, setSelectedTicketId] = useState<number | null>(null);
 
-  const [chargerId, setChargerId] = useState("");
-  const [issue, setIssue] = useState("");
-  const [priority, setPriority] = useState("Medium");
-  const [error, setError] = useState("");
+  // Create Ticket native <dialog>
+  const createDialogRef = useRef<HTMLDialogElement>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [formChargerId, setFormChargerId] = useState("");
+  const [formIssue, setFormIssue] = useState("");
+  const [formPriority, setFormPriority] = useState<TicketPriority>("High");
+  const [formSubmitting, setFormSubmitting] = useState(false);
+  const [formError, setFormError] = useState("");
 
-  function fetchTickets() {
-    fetch(`${API_BASE_URL}/maintenance`)
-      .then((response) => response.json())
-      .then((data: Ticket[]) => {
-        const priorityOrder: Record<string, number> = {
-          high: 1,
-          medium: 2,
-          low: 3,
-        };
-
-        const sortedTickets = [...data].sort((a, b) => {
-          // 1. Sort by status (Open tickets first)
-          const isAOpen = a.status.toLowerCase() === "open";
-          const isBOpen = b.status.toLowerCase() === "open";
-          if (isAOpen !== isBOpen) {
-            return isAOpen ? -1 : 1;
-          }
-
-          // 2. Sort by priority (High -> Medium -> Low)
-          const priorityA = priorityOrder[a.priority.toLowerCase()] || 99;
-          const priorityB = priorityOrder[b.priority.toLowerCase()] || 99;
-          if (priorityA !== priorityB) {
-            return priorityA - priorityB;
-          }
-
-          // 3. Sort by ID (newest first)
-          return b.id - a.id;
-        });
-
-        setTickets(sortedTickets);
-        setLoading(false);
-      })
-      .catch((error) => {
-        console.error(
-          "Failed to fetch maintenance tickets:",
-          error
-        );
-        setLoading(false);
-      });
-  }
+  // Confirmation modals & feedback
+  const [pendingResolve, setPendingResolve] =
+    useState<MaintenanceTicket | null>(null);
+  const [pendingSetOnlineChargerId, setPendingSetOnlineChargerId] = useState<
+    number | null
+  >(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
-    fetchTickets();
+    const dialog = createDialogRef.current;
+    if (!dialog) return;
+    if (createOpen && !dialog.open) dialog.showModal();
+    else if (!createOpen && dialog.open) dialog.close();
+  }, [createOpen]);
 
-    fetch(`${API_BASE_URL}/chargers`)
-      .then((response) => response.json())
-      .then((data) => {
-        setChargers(data);
-      })
-      .catch((error) => {
-        console.error(
-          "Failed to fetch chargers:",
-          error
-        );
-      });
-  }, []);
+  const stateOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const t of tickets) {
+      if (t.charger) set.add(normalizeStateName(t.charger.state));
+    }
+    return ["All", ...Array.from(set).sort((a, b) => a.localeCompare(b))];
+  }, [tickets]);
 
-  async function handleCreateTicket(
-    event: React.FormEvent
-  ) {
-    event.preventDefault();
+  const openCount = useMemo(
+    () => tickets.filter((t) => (t.status || "").toLowerCase() === "open").length,
+    [tickets],
+  );
+  const highPriorityOpenCount = useMemo(
+    () =>
+      tickets.filter(
+        (t) =>
+          (t.status || "").toLowerCase() === "open" &&
+          (t.priority || "").toLowerCase() === "high",
+      ).length,
+    [tickets],
+  );
+  const resolvedCount = useMemo(
+    () =>
+      tickets.filter((t) => (t.status || "").toLowerCase() === "resolved")
+        .length,
+    [tickets],
+  );
 
-    setError("");
+  const visibleTickets = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = tickets.filter((t) => {
+      const statusLower = (t.status || "").toLowerCase();
+      if (queueTab === "open" && statusLower !== "open") return false;
+      if (queueTab === "resolved" && statusLower !== "resolved") return false;
 
-    if (!chargerId || !issue.trim()) {
-      setError("Please select a charger and enter an issue.");
+      if (
+        priorityFilter !== "All" &&
+        (t.priority || "").toLowerCase() !== priorityFilter.toLowerCase()
+      ) {
+        return false;
+      }
+
+      if (stateFilter !== "All") {
+        const st = t.charger ? normalizeStateName(t.charger.state) : "Unknown";
+        if (st !== stateFilter) return false;
+      }
+
+      if (q) {
+        const ticketCode = formatTicketCode(t.id).toLowerCase();
+        const chargerCode = t.charger
+          ? formatChargerCode(t.charger.id).toLowerCase()
+          : "";
+        const matches =
+          ticketCode.includes(q) ||
+          chargerCode.includes(q) ||
+          (t.issue || "").toLowerCase().includes(q) ||
+          (t.charger?.stationName || "").toLowerCase().includes(q) ||
+          (t.charger?.city || "").toLowerCase().includes(q);
+        if (!matches) return false;
+      }
+
+      return true;
+    });
+
+    return list.sort((a, b) => {
+      const pa = PRIORITY_RANK[(a.priority || "").toLowerCase()] ?? 99;
+      const pb = PRIORITY_RANK[(b.priority || "").toLowerCase()] ?? 99;
+      if (pa !== pb) return pa - pb;
+
+      const timeA = Date.parse(a.createdAt) || 0;
+      const timeB = Date.parse(b.createdAt) || 0;
+      return ageOrder === "oldest" ? timeA - timeB : timeB - timeA;
+    });
+  }, [tickets, queueTab, priorityFilter, stateFilter, search, ageOrder]);
+
+  const selectedTicket = useMemo(() => {
+    if (visibleTickets.length === 0) return null;
+    if (selectedTicketId !== null) {
+      const match = visibleTickets.find((t) => t.id === selectedTicketId);
+      if (match) return match;
+    }
+    return visibleTickets[0];
+  }, [visibleTickets, selectedTicketId]);
+
+  const selectedTicketCharger = useMemo(() => {
+    if (!selectedTicket?.charger?.id) return null;
+    return (
+      chargers.find((c) => c.id === selectedTicket.charger.id) ??
+      selectedTicket.charger
+    );
+  }, [chargers, selectedTicket]);
+
+  async function handleCreateSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setFormError("");
+
+    const cid = Number(formChargerId);
+    if (!Number.isInteger(cid) || cid <= 0) {
+      setFormError("Select a valid charger unit.");
+      return;
+    }
+    if (formIssue.trim().length < 3) {
+      setFormError("Enter a concise fault description (at least 3 characters).");
       return;
     }
 
-    setSubmitting(true);
+    setFormSubmitting(true);
+    const res = await createMaintenanceTicket(cid, formIssue, formPriority);
+    setFormSubmitting(false);
 
-    try {
-      const response = await fetch(
-        `${API_BASE_URL}/maintenance`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            chargerId: Number(chargerId),
-            issue: issue.trim(),
-            priority,
-          }),
-        }
-      );
-
-      if (!response.ok) {
-        throw new Error("Failed to create ticket");
-      }
-
-      setChargerId("");
-      setIssue("");
-      setPriority("Medium");
-      setShowModal(false);
-
-      fetchTickets();
-    } catch (error) {
-      console.error(
-        "Failed to create maintenance ticket:",
-        error
-      );
-
-      setError(
-        "Failed to create ticket. Please try again."
-      );
-    } finally {
-      setSubmitting(false);
+    if (!res.ok) {
+      setFormError(res.message);
+      return;
     }
+
+    setFormChargerId("");
+    setFormIssue("");
+    setFormPriority("High");
+    setCreateOpen(false);
+    setQueueTab("open");
+    setFeedback({ type: "success", text: res.message });
   }
 
-  async function handleResolveTicket(id: number) {
-    try {
-      const response = await fetch(
-        `${API_BASE_URL}/maintenance/${id}/resolve`,
-        {
-          method: "PUT",
-        }
-      );
-
-      if (!response.ok) {
-        throw new Error("Failed to resolve ticket");
-      }
-
-      fetchTickets();
-    } catch (error) {
-      console.error("Failed to resolve ticket:", error);
-      alert("Failed to resolve ticket. Please try again.");
-    }
+  async function handleConfirmResolve() {
+    if (!pendingResolve) return;
+    setConfirmBusy(true);
+    const res = await resolveMaintenanceTicket(pendingResolve.id);
+    setConfirmBusy(false);
+    setPendingResolve(null);
+    setFeedback({
+      type: res.ok ? "success" : "error",
+      text: res.message,
+    });
   }
 
-  function closeModal() {
-    if (submitting) return;
-
-    setShowModal(false);
-    setError("");
-    setChargerId("");
-    setIssue("");
-    setPriority("Medium");
+  async function handleConfirmSetOnline() {
+    if (!pendingSetOnlineChargerId) return;
+    setConfirmBusy(true);
+    const res = await updateChargerStatus(pendingSetOnlineChargerId, "Online");
+    setConfirmBusy(false);
+    setPendingSetOnlineChargerId(null);
+    setFeedback({
+      type: res.ok ? "success" : "error",
+      text: res.message,
+    });
   }
 
-  const openTickets = tickets.filter(
-    (ticket) => ticket.status.toLowerCase() === "open"
-  ).length;
-
-  const highPriorityTickets = tickets.filter(
-    (ticket) =>
-      ticket.priority.toLowerCase() === "high" &&
-      ticket.status.toLowerCase() === "open"
-  ).length;
-
-  const resolvedTickets = tickets.filter(
-    (ticket) =>
-      ticket.status.toLowerCase() === "resolved" ||
-      ticket.status.toLowerCase() === "closed"
-  ).length;
+  function locateOnMap(chargerId: number) {
+    setNetworkFilters(DEFAULT_NETWORK_FILTERS);
+    setSelectedChargerId(chargerId);
+    triggerFitBounds();
+    router.push("/");
+  }
 
   return (
-    <main className="flex min-h-screen bg-slate-50">
-      <Sidebar />
+    <div className="flex min-h-dvh flex-col bg-[#F2F5F7]">
+      <TopBar />
 
-      <section className="flex-1 p-8">
-
-        {/* Header */}
-
-        <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
+      <main className="mx-auto w-full max-w-[1600px] flex-1 px-4 py-6 sm:px-6">
+        {/* Header & Primary Action */}
+        <div className="flex flex-col justify-between gap-4 border-b border-[#D4DFE5] pb-4 md:flex-row md:items-end">
           <div>
-            <p className="text-sm font-semibold uppercase tracking-wider text-blue-600">
-              Service & Maintenance
-            </p>
-
-            <h1 className="mt-1 text-4xl font-bold tracking-tight text-slate-900">
-              Maintenance Operations
+            <h1 className="font-display text-2xl font-bold tracking-tight text-[#152C35] sm:text-3xl">
+              Maintenance Response Queue
             </h1>
-
-            <p className="mt-2 text-slate-600">
-              Track and manage maintenance issues across EV chargers.
+            <p className="mt-1 text-sm text-[#4A626C]">
+              Prioritize open charger faults, inspect unit context, and track
+              resolution across the network.
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
-            {!loading && (
-              <div
-                className={`flex items-center gap-2 rounded-full border px-4 py-2 text-sm shadow-sm ${
-                  openTickets > 0
-                    ? "border-yellow-200 bg-yellow-50 text-yellow-700"
-                    : "border-green-200 bg-green-50 text-green-700"
-                }`}
-              >
-                <span
-                  className={`h-2.5 w-2.5 rounded-full ${
-                    openTickets > 0
-                      ? "bg-yellow-500"
-                      : "bg-green-500"
-                  }`}
-                />
-
-                {openTickets > 0
-                  ? `${openTickets} Open Ticket${
-                      openTickets > 1 ? "s" : ""
-                    }`
-                  : "No Open Tickets"}
-              </div>
-            )}
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-3 rounded-md border border-[#D4DFE5] bg-white px-3 py-1.5 text-xs">
+              <span>
+                <strong className="font-display text-sm text-[#AE7800] tabular-nums">
+                  {openCount}
+                </strong>{" "}
+                Open
+              </span>
+              <span className="text-[#D4DFE5]">|</span>
+              <span>
+                <strong className="font-display text-sm text-[#C74242] tabular-nums">
+                  {highPriorityOpenCount}
+                </strong>{" "}
+                High Priority
+              </span>
+              <span className="text-[#D4DFE5]">|</span>
+              <span>
+                <strong className="font-display text-sm text-[#007F73] tabular-nums">
+                  {resolvedCount}
+                </strong>{" "}
+                Resolved
+              </span>
+            </div>
 
             <button
-              onClick={() => setShowModal(true)}
-              className="rounded-lg bg-slate-900 px-5 py-2.5 font-semibold text-white shadow-sm transition hover:bg-slate-800"
+              type="button"
+              onClick={() => {
+                setFormError("");
+                setCreateOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md bg-[#FFD43B] px-4 py-2 text-sm font-bold text-[#152C35] transition-colors hover:bg-[#F2C41F]"
             >
-              + Create Ticket
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              Create Ticket
             </button>
           </div>
         </div>
 
-        {loading ? (
-          <div className="mt-10 flex items-center justify-center rounded-2xl border border-slate-200 bg-white py-20 shadow-sm">
-            <div className="text-center">
-              <div className="mx-auto h-8 w-8 animate-spin rounded-full border-4 border-slate-200 border-t-slate-900" />
+        {isDemoMode && (
+          <div className="mt-4 rounded-md border border-[#EBD18D] bg-[#FDF5DF] px-4 py-2.5 text-xs text-[#7D5500]">
+            <strong>Demo Sandbox:</strong> Viewing live database tickets.
+            Creating or resolving tickets here simulates changes in your browser
+            session without altering the shared database.
+          </div>
+        )}
 
-              <p className="mt-4 font-medium text-slate-700">
-                Loading maintenance tickets...
-              </p>
+        {feedback && (
+          <div
+            role="status"
+            className={`mt-4 flex items-center justify-between rounded-md border px-4 py-2.5 text-xs font-medium ${
+              feedback.type === "success"
+                ? "border-[#A7DCD6] bg-[#E5F4F2] text-[#005F56]"
+                : "border-[#F0BABA] bg-[#FBEBEB] text-[#9E2B2B]"
+            }`}
+          >
+            <span>{feedback.text}</span>
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className="underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* Queue Tabs & Filters */}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-[#D4DFE5] bg-white p-3">
+          <div
+            role="tablist"
+            aria-label="Ticket queue status"
+            className="inline-flex rounded-md border border-[#B8C7D0] bg-[#F2F5F7] p-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={queueTab === "open"}
+              onClick={() => setQueueTab("open")}
+              className={`rounded px-3.5 py-1.5 text-xs font-semibold ${
+                queueTab === "open"
+                  ? "bg-[#152C35] text-white"
+                  : "text-[#4A626C] hover:text-[#152C35]"
+              }`}
+            >
+              Open Queue ({openCount})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={queueTab === "resolved"}
+              onClick={() => setQueueTab("resolved")}
+              className={`rounded px-3.5 py-1.5 text-xs font-semibold ${
+                queueTab === "resolved"
+                  ? "bg-[#152C35] text-white"
+                  : "text-[#4A626C] hover:text-[#152C35]"
+              }`}
+            >
+              Resolved ({resolvedCount})
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[200px]">
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#4A626C]"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                aria-label="Search tickets"
+                placeholder="Search MT-ID, CH-ID, station, issue..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="w-full rounded-md border border-[#B8C7D0] bg-[#F2F5F7] py-1.5 pl-8 pr-3 text-xs font-medium text-[#152C35] placeholder:text-[#7A9099]"
+              />
             </div>
+
+            <select
+              aria-label="Filter by priority"
+              value={priorityFilter}
+              onChange={(e) => setPriorityFilter(e.target.value)}
+              className="rounded-md border border-[#B8C7D0] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#152C35]"
+            >
+              <option value="All">All Priorities</option>
+              <option value="High">High</option>
+              <option value="Medium">Medium</option>
+              <option value="Low">Low</option>
+            </select>
+
+            <select
+              aria-label="Filter by state"
+              value={stateFilter}
+              onChange={(e) => setStateFilter(e.target.value)}
+              className="rounded-md border border-[#B8C7D0] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#152C35]"
+            >
+              {stateOptions.map((st) => (
+                <option key={st} value={st}>
+                  {st === "All" ? "All Locations" : st}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Sort age order"
+              value={ageOrder}
+              onChange={(e) =>
+                setAgeOrder(e.target.value as "oldest" | "newest")
+              }
+              className="rounded-md border border-[#B8C7D0] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#152C35]"
+            >
+              <option value="oldest">Priority, Oldest First</option>
+              <option value="newest">Priority, Newest First</option>
+            </select>
+
+            {(search !== "" ||
+              priorityFilter !== "All" ||
+              stateFilter !== "All") && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch("");
+                  setPriorityFilter("All");
+                  setStateFilter("All");
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-[#B8C7D0] bg-[#F2F5F7] px-2.5 py-1.5 text-xs font-semibold text-[#152C35]"
+              >
+                <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                Reset
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Queue Split Layout: Ticket List + Dedicated Ticket Detail Panel */}
+        {isInitialLoading ? (
+          <div className="mt-6 rounded-md border border-[#D4DFE5] bg-white p-12 text-center text-sm text-[#4A626C]">
+            Loading maintenance queue...
+          </div>
+        ) : visibleTickets.length === 0 ? (
+          <div className="mt-6 rounded-md border border-[#D4DFE5] bg-white p-12 text-center">
+            <CheckCircle2
+              className="mx-auto h-9 w-9 text-[#007F73]"
+              aria-hidden="true"
+            />
+            <h2 className="mt-3 font-display text-xl font-bold text-[#152C35]">
+              {queueTab === "open"
+                ? "No open maintenance tickets in this view"
+                : "No resolved tickets match your filters"}
+            </h2>
+            <p className="mt-1 text-sm text-[#4A626C]">
+              {queueTab === "open"
+                ? "All recorded issues for this filter are resolved."
+                : "Try clearing filters or inspect the Open Queue."}
+            </p>
           </div>
         ) : (
-          <>
-            {/* Summary Cards */}
-
-            <div className="mt-8 grid grid-cols-1 gap-5 sm:grid-cols-3">
-
-              <div className="rounded-2xl border border-yellow-100 bg-white p-5 shadow-sm">
-                <p className="text-sm font-medium text-slate-500">
-                  Open Tickets
-                </p>
-
-                <p className="mt-2 text-3xl font-bold text-yellow-600">
-                  {openTickets}
-                </p>
-
-                <p className="mt-1 text-sm text-yellow-600">
-                  Currently requiring attention
-                </p>
+          <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-12">
+            {/* Queue List */}
+            <div className="rounded-md border border-[#D4DFE5] bg-white lg:col-span-7">
+              <div className="border-b border-[#E6ECEF] px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-[#4A626C]">
+                {queueTab === "open" ? "Open Queue" : "Resolved Tickets"} (
+                {visibleTickets.length})
               </div>
+              <ul className="divide-y divide-[#E6ECEF]">
+                {visibleTickets.map((ticket) => {
+                  const isSelected = selectedTicket?.id === ticket.id;
+                  const elapsed = formatElapsedDuration(ticket.createdAt);
+                  const priorityLower = (ticket.priority || "").toLowerCase();
 
-              <div className="rounded-2xl border border-red-100 bg-white p-5 shadow-sm">
-                <p className="text-sm font-medium text-slate-500">
-                  High Priority
-                </p>
+                  return (
+                    <li key={ticket.id}>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTicketId(ticket.id)}
+                        className={`flex w-full items-start justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-[#F2F5F7] ${
+                          isSelected
+                            ? "bg-[#FDF5DF]/65 ring-1 ring-inset ring-[#FFD43B]"
+                            : ""
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-display text-sm font-bold text-[#152C35] tabular-nums">
+                              {formatTicketCode(ticket.id)}
+                            </span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                                priorityLower === "high"
+                                  ? "bg-[#FBEBEB] text-[#9E2B2B]"
+                                  : priorityLower === "medium"
+                                    ? "bg-[#FDF5DF] text-[#7D5500]"
+                                    : "bg-[#E9EFF3] text-[#4A626C]"
+                              }`}
+                            >
+                              {ticket.priority}
+                            </span>
+                            {ticket.charger && (
+                              <span className="rounded bg-[#152C35] px-1.5 py-0.5 font-display text-[11px] font-bold text-[#FFD43B] tabular-nums">
+                                {formatChargerCode(ticket.charger.id)}
+                              </span>
+                            )}
+                            {ticket.isDemoSimulated && (
+                              <span className="rounded bg-[#FFD43B]/40 px-1.5 py-0.5 text-[10px] font-bold text-[#152C35]">
+                                DEMO
+                              </span>
+                            )}
+                          </div>
 
-                <p className="mt-2 text-3xl font-bold text-red-600">
-                  {highPriorityTickets}
-                </p>
+                          <p className="mt-1.5 text-sm font-semibold text-[#152C35]">
+                            {ticket.issue}
+                          </p>
 
-                <p className="mt-1 text-sm text-red-600">
-                  Priority maintenance issues
-                </p>
-              </div>
+                          <p className="mt-1 text-xs text-[#4A626C]">
+                            {ticket.charger
+                              ? `${ticket.charger.stationName} · ${normalizeCityName(ticket.charger.city)}, ${normalizeStateName(ticket.charger.state)}`
+                              : "Charger reference unavailable"}
+                          </p>
+                        </div>
 
-              <div className="rounded-2xl border border-green-100 bg-white p-5 shadow-sm">
-                <p className="text-sm font-medium text-slate-500">
-                  Resolved
-                </p>
-
-                <p className="mt-2 text-3xl font-bold text-green-600">
-                  {resolvedTickets}
-                </p>
-
-                <p className="mt-1 text-sm text-green-600">
-                  Completed maintenance tickets
-                </p>
-              </div>
+                        <div className="shrink-0 text-right">
+                          <span
+                            className={`inline-block rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
+                              (ticket.status || "").toLowerCase() === "open"
+                                ? "bg-[#FDF5DF] text-[#7D5500]"
+                                : "bg-[#E5F4F2] text-[#005F56]"
+                            }`}
+                          >
+                            {ticket.status}
+                          </span>
+                          <p className="mt-1.5 flex items-center justify-end gap-1 text-[11px] text-[#4A626C]">
+                            <Clock className="h-3 w-3" aria-hidden="true" />
+                            <span>
+                              {elapsed ?? formatAbsoluteTimestamp(ticket.createdAt)}
+                            </span>
+                          </p>
+                        </div>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
             </div>
 
-            {/* Tickets */}
+            {/* Dedicated Ticket Detail Panel */}
+            {selectedTicket && (
+              <aside
+                aria-label="Selected ticket details"
+                className="h-fit rounded-md border border-[#D4DFE5] bg-white lg:sticky lg:top-20 lg:col-span-5"
+              >
+                <div className="border-b border-[#D4DFE5] bg-[#F2F5F7] px-5 py-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="rounded bg-[#152C35] px-2.5 py-0.5 font-display text-sm font-bold text-[#FFD43B] tabular-nums">
+                        {formatTicketCode(selectedTicket.id)}
+                      </span>
+                      <span
+                        className={`rounded px-2 py-0.5 text-xs font-bold uppercase ${
+                          (selectedTicket.priority || "").toLowerCase() ===
+                          "high"
+                            ? "bg-[#FBEBEB] text-[#9E2B2B]"
+                            : (selectedTicket.priority || "").toLowerCase() ===
+                                "medium"
+                              ? "bg-[#FDF5DF] text-[#7D5500]"
+                              : "bg-[#E9EFF3] text-[#4A626C]"
+                        }`}
+                      >
+                        {selectedTicket.priority} Priority
+                      </span>
+                    </div>
 
-            <div className="mt-8">
-              <div className="mb-4">
-                <h2 className="text-xl font-bold text-slate-900">
-                  Maintenance Tickets
-                </h2>
-
-                <p className="mt-1 text-sm text-slate-500">
-                  {tickets.length} total ticket
-                  {tickets.length !== 1 ? "s" : ""} in the system
-                </p>
-              </div>
-
-              {tickets.length === 0 ? (
-                <div className="rounded-2xl border border-green-200 bg-white p-12 text-center shadow-sm">
-                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-green-50">
-                    <span className="text-xl text-green-600">
-                      ✓
+                    <span
+                      className={`rounded px-2.5 py-0.5 text-xs font-bold uppercase ${
+                        (selectedTicket.status || "").toLowerCase() === "open"
+                          ? "bg-[#FDF5DF] text-[#7D5500]"
+                          : "bg-[#E5F4F2] text-[#005F56]"
+                      }`}
+                    >
+                      {selectedTicket.status}
                     </span>
                   </div>
 
-                  <h3 className="mt-4 font-semibold text-slate-900">
-                    No active maintenance tickets
-                  </h3>
+                  <h2 className="mt-2.5 font-display text-xl font-bold text-[#152C35]">
+                    {selectedTicket.issue}
+                  </h2>
 
-                  <p className="mt-1 text-sm text-slate-500">
-                    All chargers are currently operating normally.
+                  <p className="mt-1 text-xs text-[#4A626C]">
+                    Created {formatAbsoluteTimestamp(selectedTicket.createdAt)}
+                    {formatElapsedDuration(selectedTicket.createdAt)
+                      ? ` (${formatElapsedDuration(selectedTicket.createdAt)})`
+                      : ""}
                   </p>
                 </div>
-              ) : (
-                <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
-                  <table className="w-full text-left">
-                    <thead className="bg-slate-900 text-white">
-                      <tr>
-                        <th className="p-4 text-sm font-semibold">
-                          Ticket
-                        </th>
 
-                        <th className="p-4 text-sm font-semibold">
-                          Charger
-                        </th>
+                <div className="space-y-4 p-5 text-xs">
+                  {selectedTicketCharger && (
+                    <div className="rounded-md border border-[#D4DFE5] bg-[#F2F5F7] p-3.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="text-[11px] font-bold uppercase tracking-wider text-[#4A626C]">
+                            Associated Charger
+                          </p>
+                          <p className="mt-1 font-display text-base font-bold text-[#152C35]">
+                            {formatChargerCode(selectedTicketCharger.id)} ·{" "}
+                            {selectedTicketCharger.stationName}
+                          </p>
+                          <p className="mt-0.5 text-[#4A626C]">
+                            {normalizeCityName(selectedTicketCharger.city)},{" "}
+                            {normalizeStateName(selectedTicketCharger.state)} ·{" "}
+                            {normalizeOperatorName(
+                              selectedTicketCharger.operator,
+                            )}
+                          </p>
+                        </div>
+                        <StatusBadge
+                          status={selectedTicketCharger.status}
+                          compact
+                        />
+                      </div>
 
-                        <th className="p-4 text-sm font-semibold">
-                          Issue
-                        </th>
+                      <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#D4DFE5] pt-3">
+                        <button
+                          type="button"
+                          disabled={
+                            !isValidCoordinate(
+                              selectedTicketCharger.latitude,
+                              selectedTicketCharger.longitude,
+                            )
+                          }
+                          onClick={() => locateOnMap(selectedTicketCharger.id)}
+                          className="inline-flex items-center gap-1 rounded border border-[#B8C7D0] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#152C35] hover:bg-[#E9EFF3] disabled:opacity-45"
+                        >
+                          <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+                          Locate on map
+                        </button>
 
-                        <th className="p-4 text-sm font-semibold">
-                          Priority
-                        </th>
-
-                        <th className="p-4 text-sm font-semibold">
-                          Status
-                        </th>
-
-                        <th className="p-4 text-sm font-semibold">
-                          Created
-                        </th>
-
-                        <th className="p-4 text-sm font-semibold">
-                          Actions
-                        </th>
-                      </tr>
-                    </thead>
-
-                    <tbody>
-                      {tickets.map((ticket) => {
-                        const isHigh =
-                          ticket.priority.toLowerCase() === "high";
-
-                        const isOpen =
-                          ticket.status.toLowerCase() === "open";
-
-                        return (
-                          <tr
-                            key={ticket.id}
-                            className="border-b border-slate-100 transition hover:bg-slate-50"
+                        {normalizeChargerStatus(selectedTicketCharger.status) !==
+                          "Online" && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPendingSetOnlineChargerId(
+                                selectedTicketCharger.id,
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded border border-[#A7DCD6] bg-[#E5F4F2] px-2.5 py-1.5 text-xs font-semibold text-[#005F56] hover:bg-[#CDEBE7]"
                           >
-                            <td className="p-4">
-                              <span className="font-semibold text-slate-900">
-                                MT-
-                                {String(ticket.id).padStart(3, "0")}
-                              </span>
-                            </td>
+                            Set Charger Online
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
 
-                            <td className="p-4">
-                              <div className="font-semibold text-slate-900">
-                                CH-
-                                {String(ticket.charger.id).padStart(
-                                  3,
-                                  "0"
-                                )}
-                              </div>
-
-                              <div className="mt-1 max-w-xs text-sm text-slate-500">
-                                {ticket.charger.stationName}
-                              </div>
-
-                              <div className="mt-1 text-xs text-slate-400">
-                                {ticket.charger.city}
-                              </div>
-                            </td>
-
-                            <td className="p-4">
-                              <span className="font-medium text-slate-700">
-                                {ticket.issue}
-                              </span>
-                            </td>
-
-                            <td className="p-4">
-                              <span
-                                className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                                  isHigh
-                                    ? "bg-red-50 text-red-600"
-                                    : "bg-slate-100 text-slate-600"
-                                }`}
-                              >
-                                {ticket.priority}
-                              </span>
-                            </td>
-
-                            <td className="p-4">
-                              <span
-                                className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                                  isOpen
-                                    ? "bg-yellow-50 text-yellow-700"
-                                    : "bg-green-50 text-green-700"
-                                }`}
-                              >
-                                {ticket.status}
-                              </span>
-                            </td>
-
-                            <td className="p-4 text-sm text-slate-500">
-                              {new Date(
-                                ticket.createdAt
-                              ).toLocaleDateString()}
-                            </td>
-
-                            <td className="p-4">
-                              {isOpen && (
-                                <button
-                                  onClick={() => handleResolveTicket(ticket.id)}
-                                  className="rounded-lg bg-green-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-green-700"
-                                >
-                                  Resolve
-                                </button>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                  {(selectedTicket.status || "").toLowerCase() === "open" ? (
+                    <div className="border-t border-[#E6ECEF] pt-4">
+                      <button
+                        type="button"
+                        onClick={() => setPendingResolve(selectedTicket)}
+                        className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-[#007F73] px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-[#00665C]"
+                      >
+                        <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                        Resolve Ticket {formatTicketCode(selectedTicket.id)}
+                      </button>
+                      <p className="mt-2 text-[11px] text-[#4A626C]">
+                        Resolving closes the ticket without automatically
+                        changing charger status. Confirm charger Online status
+                        separately when hardware is verified.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="rounded-md border border-[#A7DCD6] bg-[#E5F4F2] p-3 text-xs font-medium text-[#005F56]">
+                      This ticket is marked Resolved.
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-          </>
+              </aside>
+            )}
+          </div>
         )}
-      </section>
+      </main>
 
-      {/* Create Ticket Modal */}
+      {/* Native <dialog> for Creating a Ticket */}
+      <dialog
+        ref={createDialogRef}
+        aria-labelledby="create-ticket-title"
+        onCancel={(e) => {
+          if (formSubmitting) {
+            e.preventDefault();
+            return;
+          }
+          setCreateOpen(false);
+        }}
+        className="w-full max-w-md shadow-xl"
+      >
+        <div className="p-6">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#AE7800]">
+                <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
+                Maintenance Dispatch
+              </p>
+              <h1
+                id="create-ticket-title"
+                className="mt-1 font-display text-xl font-bold text-[#152C35]"
+              >
+                Create Maintenance Ticket
+              </h1>
+            </div>
+            <button
+              type="button"
+              disabled={formSubmitting}
+              onClick={() => setCreateOpen(false)}
+              aria-label="Close create ticket dialog"
+              className="rounded p-1 text-[#4A626C] hover:bg-[#F2F5F7] hover:text-[#152C35]"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
 
-      {showModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+          <form onSubmit={handleCreateSubmit} className="mt-5 space-y-4">
+            <div>
+              <label
+                htmlFor="ticket-charger"
+                className="block text-xs font-semibold text-[#152C35]"
+              >
+                Charger Unit
+              </label>
+              <select
+                id="ticket-charger"
+                required
+                value={formChargerId}
+                onChange={(e) => setFormChargerId(e.target.value)}
+                className="mt-1.5 w-full rounded-md border border-[#B8C7D0] bg-white px-3 py-2 text-xs font-medium text-[#152C35]"
+              >
+                <option value="">Select a charger...</option>
+                {chargers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {formatChargerCode(c.id)} — {c.stationName} (
+                    {normalizeCityName(c.city)})
+                  </option>
+                ))}
+              </select>
+            </div>
 
-            <div className="flex items-start justify-between">
-              <div>
-                <p className="text-sm font-semibold uppercase tracking-wider text-blue-600">
-                  Maintenance
-                </p>
+            <div>
+              <label
+                htmlFor="ticket-issue"
+                className="block text-xs font-semibold text-[#152C35]"
+              >
+                Issue Description
+              </label>
+              <textarea
+                id="ticket-issue"
+                rows={3}
+                required
+                minLength={3}
+                maxLength={500}
+                value={formIssue}
+                onChange={(e) => setFormIssue(e.target.value)}
+                placeholder="Describe the observed hardware or connectivity fault"
+                className="mt-1.5 w-full rounded-md border border-[#B8C7D0] bg-white px-3 py-2 text-xs text-[#152C35] placeholder:text-[#7A9099]"
+              />
+            </div>
 
-                <h2 className="mt-1 text-2xl font-bold text-slate-900">
-                  Create Ticket
-                </h2>
+            <div>
+              <label
+                htmlFor="ticket-priority"
+                className="block text-xs font-semibold text-[#152C35]"
+              >
+                Priority
+              </label>
+              <select
+                id="ticket-priority"
+                value={formPriority}
+                onChange={(e) =>
+                  setFormPriority(e.target.value as TicketPriority)
+                }
+                className="mt-1.5 w-full rounded-md border border-[#B8C7D0] bg-white px-3 py-2 text-xs font-semibold text-[#152C35]"
+              >
+                <option value="High">High</option>
+                <option value="Medium">Medium</option>
+                <option value="Low">Low</option>
+              </select>
+            </div>
 
-                <p className="mt-1 text-sm text-slate-500">
-                  Report an issue with an EV charger.
-                </p>
+            {formError && (
+              <div className="rounded-md border border-[#F0BABA] bg-[#FBEBEB] px-3 py-2 text-xs text-[#9E2B2B]">
+                {formError}
               </div>
+            )}
 
+            <div className="flex justify-end gap-2.5 border-t border-[#E6ECEF] pt-4">
               <button
                 type="button"
-                onClick={closeModal}
-                className="text-2xl leading-none text-slate-400 hover:text-slate-700"
+                disabled={formSubmitting}
+                onClick={() => setCreateOpen(false)}
+                className="rounded-md border border-[#D4DFE5] bg-white px-4 py-2 text-xs font-semibold text-[#152C35] hover:bg-[#F2F5F7]"
               >
-                ×
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={formSubmitting}
+                className="rounded-md bg-[#FFD43B] px-4 py-2 text-xs font-bold text-[#152C35] hover:bg-[#F2C41F] disabled:opacity-60"
+              >
+                {formSubmitting ? "Submitting..." : "Submit Ticket"}
               </button>
             </div>
-
-            <form
-              onSubmit={handleCreateTicket}
-              className="mt-6 space-y-5"
-            >
-
-              {/* Charger */}
-
-              <div>
-                <label className="text-sm font-semibold text-slate-700">
-                  Charger
-                </label>
-
-                <select
-                  value={chargerId}
-                  onChange={(event) =>
-                    setChargerId(event.target.value)
-                  }
-                  className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-slate-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                  required
-                >
-                  <option value="">
-                    Select a charger
-                  </option>
-
-                  {chargers.map((charger) => (
-                    <option
-                      key={charger.id}
-                      value={charger.id}
-                    >
-                      CH-{String(charger.id).padStart(3, "0")} —{" "}
-                      {charger.stationName}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Issue */}
-
-              <div>
-                <label className="text-sm font-semibold text-slate-700">
-                  Issue
-                </label>
-
-                <input
-                  type="text"
-                  value={issue}
-                  onChange={(event) =>
-                    setIssue(event.target.value)
-                  }
-                  placeholder="e.g. Connector not working"
-                  className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-slate-900 placeholder:text-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                  required
-                />
-              </div>
-
-              {/* Priority */}
-
-              <div>
-                <label className="text-sm font-semibold text-slate-700">
-                  Priority
-                </label>
-
-                <select
-                  value={priority}
-                  onChange={(event) =>
-                    setPriority(event.target.value)
-                  }
-                  className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-slate-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                >
-                  <option value="Low">Low</option>
-                  <option value="Medium">Medium</option>
-                  <option value="High">High</option>
-                </select>
-              </div>
-
-              {error && (
-                <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-                  {error}
-                </div>
-              )}
-
-              <div className="flex justify-end gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={closeModal}
-                  disabled={submitting}
-                  className="rounded-lg border border-slate-300 px-4 py-2.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="rounded-lg bg-slate-900 px-5 py-2.5 font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  {submitting
-                    ? "Creating..."
-                    : "Create Ticket"}
-                </button>
-              </div>
-            </form>
-          </div>
+          </form>
         </div>
-      )}
-    </main>
+      </dialog>
+
+      <ConfirmDialog
+        open={pendingResolve !== null}
+        title={`Resolve ${pendingResolve ? formatTicketCode(pendingResolve.id) : ""}?`}
+        description="This marks the maintenance ticket Resolved. Charger operational status will not be altered automatically."
+        confirmLabel="Resolve Ticket"
+        tone="teal"
+        busy={confirmBusy}
+        onConfirm={handleConfirmResolve}
+        onCancel={() => setPendingResolve(null)}
+      />
+
+      <ConfirmDialog
+        open={pendingSetOnlineChargerId !== null}
+        title={
+          pendingSetOnlineChargerId
+            ? `Set ${formatChargerCode(pendingSetOnlineChargerId)} to Online?`
+            : ""
+        }
+        description="Confirm that field verification is complete and mark this charger unit Online."
+        confirmLabel="Set Online"
+        tone="teal"
+        busy={confirmBusy}
+        onConfirm={handleConfirmSetOnline}
+        onCancel={() => setPendingSetOnlineChargerId(null)}
+      />
+    </div>
   );
 }

@@ -1,26 +1,134 @@
 @import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --gw-canvas: #F2F5F7;
+  --gw-surface: #FFFFFF;
+  --gw-surface-muted: #E9EFF3;
+  --gw-petrol: #152C35;
+  --gw-petrol-soft: #22414E;
+  --gw-ink: #152C35;
+  --gw-ink-muted: #4A626C;
+  --gw-border: #D4DFE5;
+  --gw-border-strong: #B8C7D0;
+  --gw-yellow: #FFD43B;
+  --gw-yellow-hover: #F2C41F;
+  --gw-teal: #007F73;
+  --gw-teal-bg: #E5F4F2;
+  --gw-red: #C74242;
+  --gw-red-bg: #FBEBEB;
+  --gw-ochre: #AE7800;
+  --gw-ochre-bg: #FDF5DF;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-background: var(--gw-canvas);
+  --color-foreground: var(--gw-ink);
+  --font-sans: var(--font-manrope), "Manrope", system-ui, sans-serif;
+  --font-display: var(--font-barlow), "Barlow", system-ui, sans-serif;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
-
+html,
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background-color: var(--gw-canvas);
+  color: var(--gw-ink);
+  font-family: var(--font-sans);
+  caret-color: var(--gw-petrol);
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Focus rings aligned with transit signage contrast */
+:focus-visible {
+  outline: 2px solid var(--gw-petrol);
+  outline-offset: 2px;
+}
+
+.dark-surface :focus-visible {
+  outline-color: var(--gw-yellow);
+}
+
+/* Native <dialog> scroll containment & backdrop styling */
+dialog:modal {
+  overscroll-behavior: contain;
+  margin: auto;
+  border: 1px solid var(--gw-border);
+  border-radius: 8px;
+  background: var(--gw-surface);
+  color: var(--gw-ink);
+  padding: 0;
+  max-block-size: calc(100dvh - 2rem);
+  max-inline-size: calc(100dvw - 2rem);
+}
+
+dialog::backdrop {
+  background: rgba(21, 44, 53, 0.52);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Visually hidden utility for single-pass screen reader status announcements */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Subtle custom scrollbars for operational panes */
+.gw-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #B8C7D0 transparent;
+}
+
+/* Leaflet map refinements to align with concrete + petrol palette */
+.leaflet-container {
+  font-family: var(--font-sans);
+  background: #E8EEF2;
+}
+
+.leaflet-tile-pane {
+  filter: saturate(0.55) brightness(1.03) contrast(0.96);
+}
+
+.leaflet-control-attribution {
+  font-size: 11px !important;
+  background: rgba(255, 255, 255, 0.88) !important;
+  color: #4A626C !important;
+  padding: 2px 8px !important;
+  border-top-left-radius: 4px;
+}
+
+.leaflet-control-zoom a {
+  color: #152C35 !important;
+  border-color: #D4DFE5 !important;
+  font-weight: 700 !important;
+}
+
+.leaflet-control-zoom a:hover {
+  background: #F2F5F7 !important;
+}
+
+.gw-marker-icon {
+  background: transparent;
+  border: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

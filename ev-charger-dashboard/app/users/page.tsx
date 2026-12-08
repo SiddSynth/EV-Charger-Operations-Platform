@@ -1,550 +1,535 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import Sidebar from "@/components/Sidebar";
-import { API_BASE_URL } from "@/app/config";
-
-const initialUsers = [
-  {
-    id: 1,
-    name: "Satyam",
-    email: "satyam@evcompany.com",
-    role: "Employee",
-    status: "Active",
-  },
-  {
-    id: 2,
-    name: "Vishal",
-    email: "vishal@evcompany.com",
-    role: "Admin",
-    status: "Active",
-  },
-  {
-    id: 3,
-    name: "Rahul",
-    email: "rahul@evcompany.com",
-    role: "Employee",
-    status: "Inactive",
-  },
-];
-
-function getRoleStyle(role: string) {
-  if (role === "Admin") {
-    return "bg-purple-50 text-purple-700";
-  }
-
-  return "bg-blue-50 text-blue-700";
-}
-
-function getStatusStyle(status: string) {
-  if (status === "Active") {
-    return "bg-green-50 text-green-700";
-  }
-
-  return "bg-slate-100 text-slate-600";
-}
-
-type User = {
-  id: number;
-  name: string;
-  email: string;
-  role: string;
-  status: string;
-};
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Lock, Plus, ShieldAlert, UserCheck, UserX, X } from "lucide-react";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { TopBar } from "@/components/TopBar";
+import { useGridwatch } from "@/context/GridwatchContext";
+import { apiRequest } from "@/lib/api";
+import type { PlatformUser, UserRole } from "@/lib/types";
 
 export default function UsersPage() {
-  const [users, setUsers] = useState<User[]>([]);
-  const [showModal, setShowModal] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const { authSession } = useGridwatch();
+  const isAdmin = authSession?.user?.role === "Admin";
 
-  // Form states
+  const [users, setUsers] = useState<PlatformUser[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  // Add user native <dialog>
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [modalOpen, setModalOpen] = useState(false);
   const [newName, setNewName] = useState("");
   const [newEmail, setNewEmail] = useState("");
-  const [newRole, setNewRole] = useState("Employee");
+  const [newRole, setNewRole] = useState<UserRole>("Employee");
+  const [newPassword, setNewPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState("");
+  const [createdTempPassword, setCreatedTempPassword] = useState<{
+    email: string;
+    password: string;
+  } | null>(null);
 
-  function fetchUsers() {
-    fetch(`${API_BASE_URL}/users`)
-      .then((res) => res.json())
-      .then((data) => {
-        setUsers(data);
-        setLoading(false);
-      })
-      .catch((err) => {
-        console.error("Failed to fetch users:", err);
-        setLoading(false);
-      });
-  }
+  const [pendingToggleUser, setPendingToggleUser] =
+    useState<PlatformUser | null>(null);
+  const [toggleBusy, setToggleBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
-    fetchUsers();
-  }, []);
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (modalOpen && !dialog.open) dialog.showModal();
+    else if (!modalOpen && dialog.open) dialog.close();
+  }, [modalOpen]);
 
-  const totalUsers = users.length;
-
-  const adminCount = users.filter(
-    (user) => user.role === "Admin"
-  ).length;
-
-  const employeeCount = users.filter(
-    (user) => user.role === "Employee"
-  ).length;
-
-  const activeCount = users.filter(
-    (user) => user.status === "Active"
-  ).length;
-
-  async function toggleUserStatus(id: number) {
-    try {
-      const response = await fetch(`${API_BASE_URL}/users/${id}/status`, {
-        method: "PUT",
-      });
-
-      if (!response.ok) {
-        throw new Error("Failed to toggle status");
-      }
-
-      fetchUsers();
-    } catch (error) {
-      console.error("Failed to toggle user status:", error);
-      alert("Failed to toggle user status. Please try again.");
-    }
-  }
-
-  async function handleAddUser(event: React.FormEvent) {
-    event.preventDefault();
-    if (!newName.trim() || !newEmail.trim()) {
-      alert("Please enter a name and email.");
+  const fetchUsers = useCallback(async () => {
+    if (!authSession || !isAdmin) {
+      setLoading(false);
       return;
     }
 
-    setSubmitting(true);
+    setLoading(true);
+    setError("");
     try {
-      const response = await fetch(`${API_BASE_URL}/users`, {
+      const data = await apiRequest<PlatformUser[]>("/users", {
+        token: authSession.token,
+      });
+      setUsers(data);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Failed to load platform users.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [authSession, isAdmin]);
+
+  useEffect(() => {
+    let active = true;
+    Promise.resolve().then(() => {
+      if (active) {
+        void fetchUsers();
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [fetchUsers]);
+
+  async function handleAddUser(e: React.FormEvent) {
+    e.preventDefault();
+    if (!authSession?.token) return;
+    setFormError("");
+    setSubmitting(true);
+
+    try {
+      const res = await apiRequest<
+        PlatformUser & { temporaryPassword?: string }
+      >("/users", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
+        token: authSession.token,
+        body: {
           name: newName.trim(),
           email: newEmail.trim(),
           role: newRole,
-        }),
+          ...(newPassword.trim() ? { password: newPassword.trim() } : {}),
+        },
       });
 
-      if (!response.ok) {
-        throw new Error("Failed to add user");
-      }
-
+      setModalOpen(false);
       setNewName("");
       setNewEmail("");
       setNewRole("Employee");
-      setShowModal(false);
-      fetchUsers();
-    } catch (error) {
-      console.error("Failed to add user:", error);
-      alert("Failed to add user. Please try again.");
+      setNewPassword("");
+
+      if (res.temporaryPassword) {
+        setCreatedTempPassword({
+          email: res.email,
+          password: res.temporaryPassword,
+        });
+      }
+
+      setFeedback({
+        type: "success",
+        text: `User ${res.email} (${res.role}) created.`,
+      });
+      await fetchUsers();
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : "Failed to create user.",
+      );
     } finally {
       setSubmitting(false);
     }
   }
 
+  async function handleConfirmToggle() {
+    if (!pendingToggleUser || !authSession?.token) return;
+    setToggleBusy(true);
+    try {
+      const updated = await apiRequest<PlatformUser>(
+        `/users/${pendingToggleUser.id}/status`,
+        {
+          method: "PUT",
+          token: authSession.token,
+        },
+      );
+      setFeedback({
+        type: "success",
+        text: `${updated.email} is now ${updated.status}.`,
+      });
+      setPendingToggleUser(null);
+      await fetchUsers();
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Failed to update user account status.",
+      });
+      setPendingToggleUser(null);
+    } finally {
+      setToggleBusy(false);
+    }
+  }
+
   return (
-    <main className="flex min-h-screen bg-slate-50">
-      <Sidebar />
+    <div className="flex min-h-dvh flex-col bg-[#F2F5F7]">
+      <TopBar />
 
-      <section className="flex-1 p-8">
-
-        {/* Header */}
-
-        <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
-          <div>
-            <p className="text-sm font-semibold uppercase tracking-wider text-purple-600">
-              Administration
-            </p>
-
-            <h1 className="mt-1 text-4xl font-bold tracking-tight text-slate-900">
-              User Management
+      <main className="mx-auto w-full max-w-[1400px] flex-1 px-4 py-6 sm:px-6">
+        {!authSession || !isAdmin ? (
+          <div className="mx-auto mt-10 max-w-lg rounded-md border border-[#D4DFE5] bg-white p-8 text-center">
+            <Lock
+              className="mx-auto h-8 w-8 text-[#AE7800]"
+              aria-hidden="true"
+            />
+            <h1 className="mt-3 font-display text-2xl font-bold text-[#152C35]">
+              Administrator Authorization Required
             </h1>
-
-            <p className="mt-2 text-slate-600">
-              Manage employees, roles and platform access.
+            <p className="mt-2 text-sm text-[#4A626C]">
+              User management is enforced by server-side role permissions and is
+              restricted to active Administrator accounts.
             </p>
-          </div>
-
-          <button
-            onClick={() => setShowModal(true)}
-            className="rounded-lg bg-slate-900 px-5 py-3 font-semibold text-white shadow-sm transition hover:bg-slate-800"
-          >
-            + Add User
-          </button>
-        </div>
-
-        {/* Summary Cards */}
-
-        <div className="mt-8 grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-4">
-
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <p className="text-sm font-medium text-slate-500">
-              Total Users
-            </p>
-
-            <p className="mt-2 text-3xl font-bold text-slate-900">
-              {totalUsers}
-            </p>
-
-            <p className="mt-1 text-sm text-slate-500">
-              Registered accounts
-            </p>
-          </div>
-
-          <div className="rounded-2xl border border-purple-100 bg-white p-5 shadow-sm">
-            <p className="text-sm font-medium text-slate-500">
-              Administrators
-            </p>
-
-            <p className="mt-2 text-3xl font-bold text-purple-600">
-              {adminCount}
-            </p>
-
-            <p className="mt-1 text-sm text-purple-600">
-              Full platform access
-            </p>
-          </div>
-
-          <div className="rounded-2xl border border-blue-100 bg-white p-5 shadow-sm">
-            <p className="text-sm font-medium text-slate-500">
-              Employees
-            </p>
-
-            <p className="mt-2 text-3xl font-bold text-blue-600">
-              {employeeCount}
-            </p>
-
-            <p className="mt-1 text-sm text-blue-600">
-              Operational access
-            </p>
-          </div>
-
-          <div className="rounded-2xl border border-green-100 bg-white p-5 shadow-sm">
-            <p className="text-sm font-medium text-slate-500">
-              Active Users
-            </p>
-
-            <p className="mt-2 text-3xl font-bold text-green-600">
-              {activeCount}
-            </p>
-
-            <p className="mt-1 text-sm text-green-600">
-              Currently enabled
-            </p>
-          </div>
-        </div>
-
-        {/* Users Table */}
-
-        <div className="mt-8">
-          <div className="mb-4">
-            <h2 className="text-xl font-bold text-slate-900">
-              Platform Users
-            </h2>
-
-            <p className="mt-1 text-sm text-slate-500">
-              Manage account status and access levels.
-            </p>
-          </div>
-
-          <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
-            <table className="w-full text-left">
-              <thead className="bg-slate-900 text-white">
-                <tr>
-                  <th className="p-4 text-sm font-semibold">
-                    User
-                  </th>
-
-                  <th className="p-4 text-sm font-semibold">
-                    Email
-                  </th>
-
-                  <th className="p-4 text-sm font-semibold">
-                    Role
-                  </th>
-
-                  <th className="p-4 text-sm font-semibold">
-                    Status
-                  </th>
-
-                  <th className="p-4 text-sm font-semibold">
-                    Actions
-                  </th>
-                </tr>
-              </thead>
-
-              <tbody>
-                {users.map((user) => (
-                  <tr
-                    key={user.id}
-                    className="border-b border-slate-100 transition hover:bg-slate-50"
-                  >
-                    {/* User */}
-
-                    <td className="p-4">
-                      <div className="flex items-center gap-3">
-                        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-slate-100 font-semibold text-slate-700">
-                          {user.name.charAt(0)}
-                        </div>
-
-                        <div>
-                          <p className="font-semibold text-slate-900">
-                            {user.name}
-                          </p>
-
-                          <p className="text-xs text-slate-400">
-                            User #{String(user.id).padStart(3, "0")}
-                          </p>
-                        </div>
-                      </div>
-                    </td>
-
-                    {/* Email */}
-
-                    <td className="p-4 text-slate-600">
-                      {user.email}
-                    </td>
-
-                    {/* Role */}
-
-                    <td className="p-4">
-                      <span
-                        className={`rounded-full px-3 py-1 text-xs font-semibold ${getRoleStyle(
-                          user.role
-                        )}`}
-                      >
-                        {user.role}
-                      </span>
-                    </td>
-
-                    {/* Status */}
-
-                    <td className="p-4">
-                      <span
-                        className={`rounded-full px-3 py-1 text-xs font-semibold ${getStatusStyle(
-                          user.status
-                        )}`}
-                      >
-                        {user.status}
-                      </span>
-                    </td>
-
-                    {/* Actions */}
-
-                    <td className="p-4">
-                      <button
-                        onClick={() => toggleUserStatus(user.id)}
-                        className={`text-sm font-medium hover:underline ${
-                          user.status === "Active"
-                            ? "text-red-600"
-                            : "text-green-600"
-                        }`}
-                      >
-                        {user.status === "Active"
-                          ? "Deactivate"
-                          : "Activate"}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        {/* Access Overview */}
-
-        <div className="mt-8">
-          <h2 className="text-xl font-bold text-slate-900">
-            Access Overview
-          </h2>
-
-          <p className="mt-1 text-sm text-slate-500">
-            Permissions available to each platform role.
-          </p>
-
-          <div className="mt-4 grid grid-cols-1 gap-5 lg:grid-cols-2">
-
-            {/* Admin */}
-
-            <div className="rounded-2xl border border-purple-100 bg-white p-6 shadow-sm">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xl font-bold text-slate-900">
-                  Administrator
-                </h3>
-
-                <span className="rounded-full bg-purple-50 px-3 py-1 text-xs font-semibold text-purple-700">
-                  Full Access
-                </span>
-              </div>
-
-              <div className="mt-6 grid grid-cols-2 gap-3">
-                <Permission label="Chargers" />
-                <Permission label="Stations" />
-                <Permission label="Maintenance" />
-                <Permission label="Analytics" />
-                <Permission label="User Management" />
-                <Permission label="Settings" />
-              </div>
-            </div>
-
-            {/* Employee */}
-
-            <div className="rounded-2xl border border-blue-100 bg-white p-6 shadow-sm">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xl font-bold text-slate-900">
-                  Employee
-                </h3>
-
-                <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700">
-                  Limited Access
-                </span>
-              </div>
-
-              <div className="mt-6 grid grid-cols-2 gap-3">
-                <Permission label="Chargers" />
-                <Permission label="Stations" />
-                <Permission label="Maintenance" />
-                <Permission label="Analytics" />
-                <Permission label="User Management" disabled />
-                <Permission label="Settings" disabled />
-              </div>
+            <div className="mt-6 flex justify-center gap-3">
+              <Link
+                href="/"
+                className="rounded-md border border-[#B8C7D0] bg-white px-4 py-2 text-xs font-semibold text-[#152C35] hover:bg-[#F2F5F7]"
+              >
+                Return to Network Map
+              </Link>
+              <Link
+                href="/login"
+                className="rounded-md bg-[#FFD43B] px-4 py-2 text-xs font-bold text-[#152C35] hover:bg-[#F2C41F]"
+              >
+                Operator Sign In
+              </Link>
             </div>
           </div>
-        </div>
-      </section>
-
-      {/* Add User Modal */}
-
-      {showModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
-
-            <div className="flex items-center justify-between">
+        ) : (
+          <>
+            <div className="flex flex-col justify-between gap-4 border-b border-[#D4DFE5] pb-4 md:flex-row md:items-end">
               <div>
-                <h2 className="text-xl font-bold text-slate-900">
-                  Add New User
-                </h2>
-
-                <p className="mt-1 text-sm text-slate-500">
-                  Create a platform user account.
+                <h1 className="font-display text-2xl font-bold tracking-tight text-[#152C35] sm:text-3xl">
+                  Users & Access Control
+                </h1>
+                <p className="mt-1 text-sm text-[#4A626C]">
+                  Manage operator accounts, roles, and active status. Server
+                  endpoints require a valid Admin token.
                 </p>
               </div>
 
               <button
-                onClick={() => setShowModal(false)}
-                className="text-xl text-slate-400 hover:text-slate-700"
+                type="button"
+                onClick={() => {
+                  setFormError("");
+                  setModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#FFD43B] px-4 py-2 text-sm font-bold text-[#152C35] hover:bg-[#F2C41F]"
               >
-                ×
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Add Operator
               </button>
             </div>
 
-            <form onSubmit={handleAddUser}>
-              <div className="mt-6 space-y-4">
-                <div>
-                  <label className="text-sm font-medium text-slate-700">
-                    Name
-                  </label>
-
-                  <input
-                    type="text"
-                    required
-                    placeholder="Enter full name"
-                    value={newName}
-                    onChange={(e) => setNewName(e.target.value)}
-                    className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-slate-900 placeholder:text-slate-400 outline-none focus:border-blue-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-sm font-medium text-slate-700">
-                    Email
-                  </label>
-
-                  <input
-                    type="email"
-                    required
-                    placeholder="Enter email address"
-                    value={newEmail}
-                    onChange={(e) => setNewEmail(e.target.value)}
-                    className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-slate-900 placeholder:text-slate-400 outline-none focus:border-blue-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-sm font-medium text-slate-700">
-                    Role
-                  </label>
-
-                  <select
-                    value={newRole}
-                    onChange={(e) => setNewRole(e.target.value)}
-                    className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-slate-900 outline-none focus:border-blue-500"
-                  >
-                    <option value="Employee">Employee</option>
-                    <option value="Admin">Admin</option>
-                  </select>
-                </div>
+            {createdTempPassword && (
+              <div
+                role="status"
+                className="mt-4 rounded-md border border-[#EBD18D] bg-[#FDF5DF] px-4 py-3 text-xs text-[#7D5500]"
+              >
+                <p className="font-bold">
+                  One-time temporary password generated for{" "}
+                  {createdTempPassword.email}:
+                </p>
+                <p className="mt-1 font-mono text-sm font-bold text-[#152C35]">
+                  {createdTempPassword.password}
+                </p>
+                <p className="mt-1">
+                  Copy this now; password hashes are never readable after
+                  creation.
+                </p>
               </div>
+            )}
 
-              <div className="mt-6 flex justify-end gap-3">
+            {feedback && (
+              <div
+                role="status"
+                className={`mt-4 flex items-center justify-between rounded-md border px-4 py-2.5 text-xs font-medium ${
+                  feedback.type === "success"
+                    ? "border-[#A7DCD6] bg-[#E5F4F2] text-[#005F56]"
+                    : "border-[#F0BABA] bg-[#FBEBEB] text-[#9E2B2B]"
+                }`}
+              >
+                <span>{feedback.text}</span>
                 <button
                   type="button"
-                  onClick={() => setShowModal(false)}
-                  className="rounded-lg border border-slate-300 px-4 py-2.5 font-medium text-slate-700 hover:bg-slate-50"
+                  onClick={() => setFeedback(null)}
+                  className="underline"
                 >
-                  Cancel
-                </button>
-
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="rounded-lg bg-slate-900 px-5 py-2.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-                >
-                  {submitting ? "Adding..." : "Add User"}
+                  Dismiss
                 </button>
               </div>
-            </form>
-          </div>
-        </div>
-      )}
-    </main>
-  );
-}
+            )}
 
-function Permission({
-  label,
-  disabled = false,
-}: {
-  label: string;
-  disabled?: boolean;
-}) {
-  return (
-    <div
-      className={`flex items-center gap-2 rounded-lg p-3 text-sm ${
-        disabled
-          ? "bg-slate-50 text-slate-400"
-          : "bg-green-50 text-slate-700"
-      }`}
-    >
-      <span
-        className={`flex h-5 w-5 items-center justify-center rounded-full text-xs font-bold ${
-          disabled
-            ? "bg-slate-200 text-slate-400"
-            : "bg-green-100 text-green-600"
-        }`}
+            {error && (
+              <div
+                role="alert"
+                className="mt-4 flex items-center gap-2 rounded-md border border-[#F0BABA] bg-[#FBEBEB] px-4 py-3 text-xs text-[#9E2B2B]"
+              >
+                <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{error}</span>
+              </div>
+            )}
+
+            {loading ? (
+              <div className="mt-6 rounded-md border border-[#D4DFE5] bg-white p-10 text-center text-sm text-[#4A626C]">
+                Loading operator accounts...
+              </div>
+            ) : (
+              <div
+                tabIndex={0}
+                role="region"
+                aria-labelledby="users-table-caption"
+                className="mt-6 overflow-x-auto rounded-md border border-[#D4DFE5] bg-white"
+              >
+                <table className="w-full min-w-[700px] border-collapse text-left text-xs">
+                  <caption id="users-table-caption" className="visually-hidden">
+                    Platform operators and administrators
+                  </caption>
+                  <thead className="bg-[#152C35] text-white">
+                    <tr>
+                      <th scope="col" className="px-4 py-3 font-semibold">
+                        Operator
+                      </th>
+                      <th scope="col" className="px-4 py-3 font-semibold">
+                        Email
+                      </th>
+                      <th scope="col" className="px-4 py-3 font-semibold">
+                        Role
+                      </th>
+                      <th scope="col" className="px-4 py-3 font-semibold">
+                        Account Status
+                      </th>
+                      <th scope="col" className="px-4 py-3 font-semibold">
+                        Action
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E6ECEF] text-[#152C35]">
+                    {users.map((u) => {
+                      const isSelf = u.id === authSession.user.id;
+                      const isActive = u.status === "Active";
+                      return (
+                        <tr key={u.id} className="hover:bg-[#F2F5F7]">
+                          <td className="px-4 py-3 font-semibold">
+                            {u.name || "Unnamed"}{" "}
+                            {isSelf && (
+                              <span className="ml-1 rounded bg-[#E9EFF3] px-1.5 py-0.5 text-[10px] font-bold text-[#4A626C]">
+                                YOU
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-[#4A626C]">{u.email}</td>
+                          <td className="px-4 py-3">
+                            <span
+                              className={`rounded px-2 py-0.5 text-[11px] font-bold ${
+                                u.role === "Admin"
+                                  ? "bg-[#152C35] text-[#FFD43B]"
+                                  : "bg-[#E9EFF3] text-[#152C35]"
+                              }`}
+                            >
+                              {u.role}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-bold ${
+                                isActive
+                                  ? "bg-[#E5F4F2] text-[#005F56]"
+                                  : "bg-[#FBEBEB] text-[#9E2B2B]"
+                              }`}
+                            >
+                              {isActive ? (
+                                <UserCheck
+                                  className="h-3 w-3"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <UserX
+                                  className="h-3 w-3"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              {u.status}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3">
+                            <button
+                              type="button"
+                              disabled={isSelf}
+                              onClick={() => setPendingToggleUser(u)}
+                              title={
+                                isSelf
+                                  ? "Cannot deactivate your own active session"
+                                  : undefined
+                              }
+                              className={`rounded border px-2.5 py-1 text-[11px] font-semibold disabled:cursor-not-allowed disabled:opacity-40 ${
+                                isActive
+                                  ? "border-[#F0BABA] bg-[#FBEBEB] text-[#9E2B2B] hover:bg-[#F5D6D6]"
+                                  : "border-[#A7DCD6] bg-[#E5F4F2] text-[#005F56] hover:bg-[#CDEBE7]"
+                              }`}
+                            >
+                              {isActive ? "Deactivate" : "Activate"}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
+      </main>
+
+      {/* Add User Native Dialog */}
+      <dialog
+        ref={dialogRef}
+        aria-labelledby="add-user-title"
+        onCancel={() => !submitting && setModalOpen(false)}
+        className="w-full max-w-md shadow-xl"
       >
-        {disabled ? "×" : "✓"}
-      </span>
+        <div className="p-6">
+          <div className="flex items-start justify-between">
+            <div>
+              <h1
+                id="add-user-title"
+                className="font-display text-xl font-bold text-[#152C35]"
+              >
+                Add Platform Operator
+              </h1>
+              <p className="mt-1 text-xs text-[#4A626C]">
+                Passwords are stored with salted scrypt hashing.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => setModalOpen(false)}
+              aria-label="Close add user dialog"
+              className="rounded p-1 text-[#4A626C] hover:bg-[#F2F5F7]"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
 
-      {label}
+          <form onSubmit={handleAddUser} className="mt-5 space-y-4">
+            <div>
+              <label
+                htmlFor="user-name"
+                className="block text-xs font-semibold text-[#152C35]"
+              >
+                Full Name
+              </label>
+              <input
+                id="user-name"
+                type="text"
+                required
+                minLength={2}
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                className="mt-1 w-full rounded-md border border-[#B8C7D0] px-3 py-2 text-xs text-[#152C35]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="user-email"
+                className="block text-xs font-semibold text-[#152C35]"
+              >
+                Email
+              </label>
+              <input
+                id="user-email"
+                type="email"
+                required
+                value={newEmail}
+                onChange={(e) => setNewEmail(e.target.value)}
+                className="mt-1 w-full rounded-md border border-[#B8C7D0] px-3 py-2 text-xs text-[#152C35]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="user-role"
+                className="block text-xs font-semibold text-[#152C35]"
+              >
+                Role
+              </label>
+              <select
+                id="user-role"
+                value={newRole}
+                onChange={(e) => setNewRole(e.target.value as UserRole)}
+                className="mt-1 w-full rounded-md border border-[#B8C7D0] px-3 py-2 text-xs font-semibold text-[#152C35]"
+              >
+                <option value="Employee">Employee (Operations)</option>
+                <option value="Admin">Admin (Operations + Users)</option>
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="user-password"
+                className="block text-xs font-semibold text-[#152C35]"
+              >
+                Initial Password (optional — leave blank to auto-generate)
+              </label>
+              <input
+                id="user-password"
+                type="password"
+                minLength={8}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="Minimum 8 characters"
+                className="mt-1 w-full rounded-md border border-[#B8C7D0] px-3 py-2 text-xs text-[#152C35]"
+              />
+            </div>
+
+            {formError && (
+              <div className="rounded-md border border-[#F0BABA] bg-[#FBEBEB] px-3 py-2 text-xs text-[#9E2B2B]">
+                {formError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 border-t border-[#E6ECEF] pt-4">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setModalOpen(false)}
+                className="rounded-md border border-[#D4DFE5] bg-white px-4 py-2 text-xs font-semibold text-[#152C35]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="rounded-md bg-[#FFD43B] px-4 py-2 text-xs font-bold text-[#152C35] hover:bg-[#F2C41F] disabled:opacity-60"
+              >
+                {submitting ? "Creating..." : "Create Operator"}
+              </button>
+            </div>
+          </form>
+        </div>
+      </dialog>
+
+      <ConfirmDialog
+        open={pendingToggleUser !== null}
+        title={
+          pendingToggleUser
+            ? `${pendingToggleUser.status === "Active" ? "Deactivate" : "Activate"} ${pendingToggleUser.email}?`
+            : ""
+        }
+        description={
+          pendingToggleUser?.status === "Active"
+            ? "Deactivated accounts immediately fail token validation on protected endpoints."
+            : "Activating restores operator sign-in access."
+        }
+        confirmLabel={
+          pendingToggleUser?.status === "Active" ? "Deactivate" : "Activate"
+        }
+        tone={pendingToggleUser?.status === "Active" ? "danger" : "teal"}
+        busy={toggleBusy}
+        onConfirm={handleConfirmToggle}
+        onCancel={() => setPendingToggleUser(null)}
+      />
     </div>
   );
 }
